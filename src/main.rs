@@ -1,6 +1,8 @@
 mod ast;
 mod lexer;
 mod parser;
+mod typecheck;
+mod types;
 
 use std::io::{self, BufRead, Write};
 
@@ -23,10 +25,24 @@ fn run_source(src: &str, filename: &str) -> bool {
         }
     };
 
-    for item in &program.items {
-        println!("{item}");
+    let mut checker = typecheck::Checker::new();
+    match checker.check_program(&program) {
+        Ok(results) => {
+            for (name, ty) in &results {
+                let displayed = ty.display_with_names(&checker.type_names);
+                if name == "_" {
+                    println!("{displayed}");
+                } else if !name.starts_with("_include_") {
+                    println!("{name} : {displayed}");
+                }
+            }
+            true
+        }
+        Err(e) => {
+            eprintln!("{filename}: {e}");
+            false
+        }
     }
-    true
 }
 
 fn run_file(path: &str) {
@@ -46,14 +62,16 @@ fn run_repl() {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
-    println!("1ML REPL (parse mode). Type :q to quit.");
+    println!("1ML REPL. Type :q to quit.");
+    let mut checker = typecheck::Checker::new();
+    let mut env = typecheck::Env::new_public();
     loop {
         print!("1ml> ");
         stdout.flush().unwrap();
 
         let mut line = String::new();
         if stdin.lock().read_line(&mut line).unwrap() == 0 {
-            break; // EOF
+            break;
         }
         let line = line.trim();
         if line.is_empty() {
@@ -63,7 +81,39 @@ fn run_repl() {
             break;
         }
 
-        run_source(line, "<repl>");
+        let mut lex = lexer::Lexer::new(line);
+        let tokens = match lex.tokenize() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("<repl>: {e}");
+                continue;
+            }
+        };
+
+        let mut parser = parser::Parser::new(tokens);
+        let program = match parser.parse_program() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("<repl>: {e}");
+                continue;
+            }
+        };
+
+        match checker.check_program_with_env(&mut env, &program) {
+            Ok(results) => {
+                for (name, ty) in &results {
+                    let displayed = ty.display_with_names(&checker.type_names);
+                    if name == "_" {
+                        println!("{displayed}");
+                    } else if !name.starts_with("_include_") {
+                        println!("{name} : {displayed}");
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("<repl>: {e}");
+            }
+        }
     }
 }
 
