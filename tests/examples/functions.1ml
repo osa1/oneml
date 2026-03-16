@@ -17,3 +17,15 @@ let four = apply inc 3;
 -- Pure vs impure arrows in types
 let pure_id = fun (x : int) => x;
 let impure_f = fun (x : int) -> x;
+
+//expected stdout:
+//inc : (n : int) => int
+//three : int
+//add : (x : int) => (y : int) => int
+//five : int
+//mkpair : (x : int) => (y : int) => {fst : int; snd : int}
+//p : {fst : int; snd : int}
+//apply : (f : int -> int) => (x : int) => int
+//four : int
+//pure_id : (x : int) => int
+//impure_f : (x : int) -> int

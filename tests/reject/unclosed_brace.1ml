@@ -1,2 +1,5 @@
 -- Parse error: unclosed brace
 let r = {x = 1; y = 2;
+
+//expected exit status: 1
+//expected stderr: tests/reject/unclosed_brace.1ml: 6:1: parse error: expected '}', got '<eof>'

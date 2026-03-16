@@ -21,3 +21,9 @@ let ShowPair = fun (A : SHOW) => fun (B : SHOW) :> {
 
 -- Using the abstract type
 let z = IntShow.show;
+
+//expected stdout:
+//SHOW : (= {type t; show : t -> text})
+//IntShow : {type t; show : t -> text}
+//ShowPair : (A : {type t; show : t -> text}) => (B : {type t; show : t -> text}) => {type t; show : t -> text}
+//z : t -> text

@@ -14,3 +14,8 @@ let N : {type t; v : t} = {
   v = 42;
   extra = true
 };
+
+//expected stdout:
+//M : {type t; v : t; get : t -> int}
+//result : int
+//N : {type t; v : t}

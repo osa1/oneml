@@ -9,3 +9,9 @@ let max = fun (x : int) => fun (y : int) =>
 -- Conditional with record type
 let pick = fun (b : bool) => fun (x : {a : int}) => fun (y : {a : int}) =>
   if b then x else y : {a : int};
+
+//expected stdout:
+//f : (r : {x : int}) => int
+//ok : int
+//max : (x : int) => (y : int) => int
+//pick : (b : bool) => (x : {a : int}) => (y : {a : int}) => {a : int}

@@ -15,3 +15,13 @@ type point = {x : int; y : int};
 
 -- Using a type alias
 let origin : point = {x = 0; y = 0};
+
+//expected stdout:
+//t : (= int)
+//id : (a : (= a)) => (x : a) => a
+//five : int
+//yes : bool
+//pair : (a : (= a)) => (b : (= b)) => (= {fst : a; snd : b})
+//size : (= int)
+//point : (= {x : int; y : int})
+//origin : {x : int; y : int}

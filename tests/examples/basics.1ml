@@ -14,3 +14,14 @@ let v = p.x;
 -- Nested records
 let r = {a = {x = 1}; b = {y = true}};
 let w = r.a.x;
+
+//expected stdout:
+//x : int
+//b : bool
+//s : text
+//y : int
+//z : int
+//p : {x : int; y : bool}
+//v : int
+//r : {a : {x : int}; b : {y : bool}}
+//w : int

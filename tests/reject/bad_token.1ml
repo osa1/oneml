@@ -1,2 +1,5 @@
 -- Lex error: invalid character
 let x = 42 @ 3;
+
+//expected exit status: 1
+//expected stderr: tests/reject/bad_token.1ml: 2:12: lex error: unexpected character: '@'
