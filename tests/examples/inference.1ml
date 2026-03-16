@@ -1,0 +1,27 @@
+-- Monomorphic type inference: wildcards and unannotated params
+
+-- Wildcard type annotation: inferred from arithmetic
+let inc = fun (x : _) => x + 1
+
+-- Unannotated parameter: same as wildcard
+let inc2 = fun x => x + 1
+
+-- Chained inferred params
+let add = fun x => fun y => x + y
+
+-- Infer from comparison
+let is_zero = fun x => x == 0
+
+-- If without type annotation (branches determine result type)
+let abs = fun (x : int) => if x >= 0 then x else 0 - x
+
+-- Bool operations determine param types
+let nand = fun x => fun y => !(x && y)
+
+//expected stdout:
+//inc : (x : int) => int
+//inc2 : (x : int) => int
+//add : (x : int) => (y : int) => int
+//is_zero : (x : int) => bool
+//abs : (x : int) => int
+//nand : (x : bool) => (y : bool) => bool

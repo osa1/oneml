@@ -1,0 +1,25 @@
+-- Implicit function types in signatures and annotations
+
+-- Explicit implicit type annotation
+let id : 'a => a -> a = fun x => x
+
+-- Implicit params in record type (signature)
+type ENDO = {
+  apply : 'a => a -> a
+}
+
+-- Implicit subtyping: polymorphic value matches monomorphic slot
+let int_id : int -> int = id
+
+-- pick: classic ML polymorphic conditional
+let pick = fun (b : bool) => fun x => fun y => if b then x else y
+let three = pick true 3 7
+let hi = pick false "hello" "world"
+
+//expected stdout:
+//id : 'a => a -> a
+//ENDO : (= {apply : 'a => a -> a})
+//int_id : int -> int
+//pick : 'a => (b : bool) => (x : a) => (y : a) => a
+//three : int
+//hi : text

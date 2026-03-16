@@ -1,0 +1,5 @@
+-- x is used as both int (from +) and bool (from &&): conflicting inference
+let bad = fun x => let a = x + 1 in x && false
+
+//expected stderr:
+//tests/reject/infer_conflict.1ml: type error: logical operand: expected bool, got int

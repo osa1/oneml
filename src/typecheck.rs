@@ -59,6 +59,8 @@ pub struct Checker {
     next_id: TypeId,
     /// Global name hints for abstract type IDs (for display purposes)
     pub type_names: HashMap<TypeId, String>,
+    /// Inference variable substitution: resolved inference vars
+    infer_subst: HashMap<TypeId, Type>,
 }
 
 impl Checker {
@@ -66,6 +68,7 @@ impl Checker {
         Checker {
             next_id: 0,
             type_names: HashMap::new(),
+            infer_subst: HashMap::new(),
         }
     }
 
@@ -73,6 +76,27 @@ impl Checker {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Create a fresh inference variable.
+    fn fresh_infer(&mut self) -> Type {
+        Type::InferVar(self.fresh_id())
+    }
+
+    /// Fully resolve all inference variables in a type.
+    fn fully_resolve(&self, ty: &Type) -> Type {
+        ty.apply_infer(&self.infer_subst)
+    }
+
+    /// Unify an inference variable with a type.
+    fn unify_infer(&mut self, id: TypeId, ty: &Type) -> Result<()> {
+        // Occurs check: prevent infinite types
+        let resolved = self.fully_resolve(ty);
+        if resolved.free_infer_vars().contains(&id) {
+            return Err(err("cannot create infinite type (occurs check failed)"));
+        }
+        self.infer_subst.insert(id, resolved);
+        Ok(())
     }
 
     /// Record display name hints for abstract type IDs based on the type structure.
@@ -115,6 +139,7 @@ impl Checker {
                 }
                 ast::TopItem::Expr(expr) => {
                     let ty = self.infer_expr(env, expr)?;
+                    let ty = self.fully_resolve(&ty);
                     results.push(("_".into(), ty));
                 }
             }
@@ -123,7 +148,7 @@ impl Checker {
     }
 
     /// Check a binding. Returns:
-    /// - display name and type (for output, preserves Exists)
+    /// - display name and type (for output, preserves Exists/Implicit)
     /// - env bindings (opened existentials, for the environment)
     fn check_bind(
         &mut self,
@@ -135,19 +160,24 @@ impl Checker {
                 let ty = self.infer_expr(env, body)?;
                 let ty = if let Some(ann_ty) = ann {
                     let expected = self.elaborate_type(env, ann_ty)?;
-                    self.check_subtype_transparent(&ty, &expected)?;
-                    expected
+                    let resolved_ty = self.fully_resolve(&ty);
+                    self.check_subtype_transparent(&resolved_ty, &expected)?;
+                    self.fully_resolve(&expected)
                 } else {
-                    ty
+                    self.fully_resolve(&ty)
                 };
+
+                // Generalise: unresolved inference vars → implicit function params
+                let ty = self.generalise(&ty);
+
                 // Open existentials for the environment
                 let (exist_ids, inner_ty) = ty.clone().open_exists();
-                // Record name hints for abstract types
                 self.record_type_names(&exist_ids, &inner_ty);
                 Ok((name.clone(), ty, vec![(name.clone(), inner_ty)]))
             }
             ast::Bind::Include(expr) => {
                 let ty = self.infer_expr(env, expr)?;
+                let ty = self.fully_resolve(&ty);
                 let (_, inner_ty) = ty.clone().open_exists();
                 if let Type::Record(fields) = &inner_ty {
                     let bindings: Vec<_> =
@@ -163,6 +193,46 @@ impl Checker {
     }
 
     // =======================================================================
+    // Generalisation: unresolved inference vars → implicit type params
+    // =======================================================================
+
+    /// Turn unresolved inference variables into implicit function type params.
+    /// e.g., (x : _0) => _0 becomes 'a => (x : a) => a
+    fn generalise(&mut self, ty: &Type) -> Type {
+        let free_ivars = ty.free_infer_vars();
+        if free_ivars.is_empty() {
+            return ty.clone();
+        }
+
+        let mut result = ty.clone();
+        for ivar_id in free_ivars.iter().rev() {
+            let abs_id = self.fresh_id();
+            let mut subst = HashMap::new();
+            subst.insert(*ivar_id, Type::Abstract(abs_id));
+            result = result.substitute(&subst);
+            result = Type::Implicit(abs_id, Box::new(result));
+        }
+        result
+    }
+
+    // =======================================================================
+    // Instantiation: implicit function types → fresh inference vars
+    // =======================================================================
+
+    /// Strip implicit function wrappers, replacing type params with fresh inference vars.
+    fn instantiate(&mut self, ty: Type) -> Type {
+        match ty {
+            Type::Implicit(id, body) => {
+                let fresh = self.fresh_infer();
+                let subst = HashMap::from([(id, fresh)]);
+                let inner = body.substitute(&subst);
+                self.instantiate(inner)
+            }
+            other => other,
+        }
+    }
+
+    // =======================================================================
     // Type elaboration: surface type → semantic type
     // =======================================================================
 
@@ -172,8 +242,9 @@ impl Checker {
             ast::Typ::Bool => Ok(Type::Bool),
             ast::Typ::Text => Ok(Type::Text),
 
+            ast::Typ::Wildcard => Ok(self.fresh_infer()),
+
             ast::Typ::TypeType => {
-                // type ≈ ∃α.[= α]
                 let id = self.fresh_id();
                 Ok(Type::Exists(
                     vec![id],
@@ -191,43 +262,55 @@ impl Checker {
                 ret_ty,
                 purity,
             } => {
-                let elab_param = self.elaborate_type(env, param_ty)?;
-                // For dependent function types, the param may be used as a type in ret_ty
-                let mut inner_env = env.clone();
-                self.bind_param_in_env(&mut inner_env, param, &elab_param);
-                let elab_ret = self.elaborate_type(&inner_env, ret_ty)?;
+                if *purity == Purity::Implicit {
+                    // Implicit function type: '(X : type) => T
+                    let elab_param = self.elaborate_type(env, param_ty)?;
+                    let mut inner_env = env.clone();
+                    self.bind_param_in_env(&mut inner_env, param, &elab_param);
+                    let elab_ret = self.elaborate_type(&inner_env, ret_ty)?;
 
-                // Handle existentials from parameter type
-                let (param_exists, param_inner) = elab_param.open_exists();
-
-                // For pure functions: ∃β̄.∀ᾱ.Σ₁ →P Σ₂
-                // For impure functions: ∀ᾱ.Σ₁ →I ∃β̄.Σ₂
-                if *purity == Purity::Pure {
-                    // Pure: lift existentials from return type over the whole function
-                    let (ret_exists, ret_inner) = elab_ret.open_exists();
-                    let fun_ty = Type::Fun {
-                        param: param.clone(),
-                        param_ty: Box::new(param_inner),
-                        ret_ty: Box::new(ret_inner),
-                        purity: Purity::Pure,
-                    };
-                    let mut all_exists = ret_exists;
-                    all_exists.extend(param_exists);
-                    Ok(Type::wrap_exists(all_exists, fun_ty))
+                    let (param_exists, _) = elab_param.open_exists();
+                    if param_exists.len() == 1 {
+                        let abs_id = param_exists[0];
+                        // Unwrap existentials from return type into the body
+                        let (ret_exists, ret_inner) = elab_ret.open_exists();
+                        let body = Type::wrap_exists(ret_exists, ret_inner);
+                        Ok(Type::Implicit(abs_id, Box::new(body)))
+                    } else {
+                        Err(err("implicit parameter must have type 'type'"))
+                    }
                 } else {
-                    // Impure: existentials in return type stay local
-                    let fun_ty = Type::Fun {
-                        param: param.clone(),
-                        param_ty: Box::new(param_inner),
-                        ret_ty: Box::new(elab_ret),
-                        purity: Purity::Impure,
-                    };
-                    Ok(Type::wrap_exists(param_exists, fun_ty))
+                    let elab_param = self.elaborate_type(env, param_ty)?;
+                    let mut inner_env = env.clone();
+                    self.bind_param_in_env(&mut inner_env, param, &elab_param);
+                    let elab_ret = self.elaborate_type(&inner_env, ret_ty)?;
+
+                    let (param_exists, param_inner) = elab_param.open_exists();
+
+                    if *purity == Purity::Pure {
+                        let (ret_exists, ret_inner) = elab_ret.open_exists();
+                        let fun_ty = Type::Fun {
+                            param: param.clone(),
+                            param_ty: Box::new(param_inner),
+                            ret_ty: Box::new(ret_inner),
+                            purity: Purity::Pure,
+                        };
+                        let mut all_exists = ret_exists;
+                        all_exists.extend(param_exists);
+                        Ok(Type::wrap_exists(all_exists, fun_ty))
+                    } else {
+                        let fun_ty = Type::Fun {
+                            param: param.clone(),
+                            param_ty: Box::new(param_inner),
+                            ret_ty: Box::new(elab_ret),
+                            purity: Purity::Impure,
+                        };
+                        Ok(Type::wrap_exists(param_exists, fun_ty))
+                    }
                 }
             }
 
             ast::Typ::Singleton(expr) => {
-                // [= E]: the type of E, wrapped in Transparent
                 let ty = self.infer_expr(env, expr)?;
                 let (_, inner) = ty.open_exists();
                 Ok(Type::Transparent(Box::new(inner)))
@@ -245,22 +328,17 @@ impl Checker {
         }
     }
 
-    /// Resolve a type path expression (e.g., `A.t`) to a semantic type.
     fn resolve_type_path(&mut self, env: &Env, expr: &ast::Expr) -> Result<Type> {
         let ty = self.infer_expr(env, expr)?;
         let (_, inner) = ty.open_exists();
         match inner {
-            Type::Transparent(t) => {
-                // Freshen existentials so each use gets fresh abstract types
-                Ok(self.freshen(*t))
-            }
+            Type::Transparent(t) => Ok(self.freshen(*t)),
             other => Err(err(format!(
                 "expression used as type but has type {other}, not a type value"
             ))),
         }
     }
 
-    /// Replace bound type IDs in an Exists with fresh ones.
     fn freshen(&mut self, ty: Type) -> Type {
         match ty {
             Type::Exists(ids, body) => {
@@ -295,7 +373,6 @@ impl Checker {
                     name,
                     def: Some(typ),
                 } => {
-                    // Transparent type: type t = T
                     let elab = self.elaborate_type(&inner_env, typ)?;
                     let (ids, inner) = elab.open_exists();
                     exist_ids.extend(ids);
@@ -304,7 +381,6 @@ impl Checker {
                     inner_env.bind(name.clone(), ty);
                 }
                 ast::Decl::Type { name, def: None } => {
-                    // Abstract type: type t
                     let id = self.fresh_id();
                     exist_ids.push(id);
                     let ty = Type::Transparent(Box::new(Type::Abstract(id)));
@@ -330,18 +406,15 @@ impl Checker {
         Ok(Type::wrap_exists(exist_ids, Type::Record(fields)))
     }
 
-    /// Bind a function parameter in the environment based on its type.
     fn bind_param_in_env(&mut self, env: &mut Env, name: &str, ty: &Type) {
         let (_, inner) = ty.clone().open_exists();
         env.bind(name.to_string(), inner);
     }
 
-    /// Apply a `where (type .field = T)` refinement to a type.
     fn apply_where(&self, base: Type, field: &str, refinement: Type) -> Result<Type> {
         let (exist_ids, inner) = base.open_exists();
         match inner {
             Type::Record(fields) => {
-                // Find the field and check it's a type component
                 let mut new_fields = Vec::new();
                 let mut found = false;
                 let mut subst = HashMap::new();
@@ -349,11 +422,9 @@ impl Checker {
                 for (name, ty) in &fields {
                     if name == field {
                         found = true;
-                        // The field should be Transparent(Abstract(id))
                         if let Type::Transparent(inner_ty) = ty
                             && let Type::Abstract(id) = inner_ty.as_ref()
                         {
-                            // Replace this abstract type with the refinement
                             subst.insert(*id, refinement.clone());
                             new_fields.push((
                                 name.clone(),
@@ -374,13 +445,11 @@ impl Checker {
                     )));
                 }
 
-                // Apply substitution to remaining fields
                 let new_fields: Vec<_> = new_fields
                     .into_iter()
                     .map(|(n, t)| (n, t.substitute(&subst)))
                     .collect();
 
-                // Remove the refined abstract type from existentials
                 let new_exists: Vec<_> = exist_ids
                     .into_iter()
                     .filter(|id| !subst.contains_key(id))
@@ -451,10 +520,11 @@ impl Checker {
                     let ty = self.infer_expr(&inner_env, body)?;
                     let ty = if let Some(ann_ty) = ann {
                         let expected = self.elaborate_type(&inner_env, ann_ty)?;
-                        self.check_subtype_transparent(&ty, &expected)?;
-                        expected
+                        let resolved_ty = self.fully_resolve(&ty);
+                        self.check_subtype_transparent(&resolved_ty, &expected)?;
+                        self.fully_resolve(&expected)
                     } else {
-                        ty
+                        self.fully_resolve(&ty)
                     };
                     let (ids, inner) = ty.open_exists();
                     exist_ids.extend(ids);
@@ -463,6 +533,7 @@ impl Checker {
                 }
                 ast::Bind::Include(expr) => {
                     let ty = self.infer_expr(&inner_env, expr)?;
+                    let ty = self.fully_resolve(&ty);
                     let (ids, inner) = ty.open_exists();
                     exist_ids.extend(ids);
                     if let Type::Record(inc_fields) = inner {
@@ -482,11 +553,13 @@ impl Checker {
 
     fn infer_proj(&mut self, env: &Env, expr: &ast::Expr, field: &str) -> Result<Type> {
         let ty = self.infer_expr(env, expr)?;
+        let ty = self.fully_resolve(&ty);
         let (exist_ids, inner) = ty.open_exists();
+        // Instantiate implicit functions before projection
+        let inner = self.instantiate(inner);
         match inner.lookup_field(field) {
             Some(field_ty) => {
                 let field_ty = field_ty.clone();
-                // Propagate existentials
                 Ok(Type::wrap_exists(exist_ids, field_ty))
             }
             None => Err(err(format!("field '{field}' not found in type {inner}"))),
@@ -510,7 +583,6 @@ impl Checker {
         let body_ty = self.infer_expr(&body_env, body)?;
 
         if purity == Purity::Pure {
-            // Pure: existentials from body are lifted
             let (body_exists, body_inner) = body_ty.open_exists();
             let fun_ty = Type::Fun {
                 param: param.to_string(),
@@ -518,12 +590,10 @@ impl Checker {
                 ret_ty: Box::new(body_inner),
                 purity: Purity::Pure,
             };
-            // For pure functions, body existentials are lifted, param existentials too
             let mut all = param_exists;
             all.extend(body_exists);
             Ok(Type::wrap_exists(all, fun_ty))
         } else {
-            // Impure: existentials stay in the return type
             let fun_ty = Type::Fun {
                 param: param.to_string(),
                 param_ty: Box::new(param_inner),
@@ -536,8 +606,13 @@ impl Checker {
 
     fn infer_app(&mut self, env: &Env, func: &ast::Expr, arg: &ast::Expr) -> Result<Type> {
         let func_ty = self.infer_expr(env, func)?;
+        let func_ty = self.fully_resolve(&func_ty);
         let (func_exists, func_inner) = func_ty.open_exists();
+        // Instantiate implicit functions before application
+        let func_inner = self.instantiate(func_inner);
+
         let arg_ty = self.infer_expr(env, arg)?;
+        let arg_ty = self.fully_resolve(&arg_ty);
         let (arg_exists, arg_inner) = arg_ty.open_exists();
 
         match func_inner {
@@ -547,16 +622,12 @@ impl Checker {
                 ret_ty,
                 purity: _,
             } => {
-                // Check argument against parameter type (with subtyping)
                 let subst = self.check_subtype(&arg_inner, &param_ty)?;
 
-                // Apply substitution to return type
                 let ret = ret_ty.substitute(&subst);
 
-                // Combine existentials
                 let mut all_exists = func_exists;
                 all_exists.extend(arg_exists);
-                // Remove any existentials that were resolved by subtyping
                 all_exists.retain(|id| !subst.contains_key(id));
 
                 Ok(Type::wrap_exists(all_exists, ret))
@@ -576,6 +647,7 @@ impl Checker {
         ann: &ast::Typ,
     ) -> Result<Type> {
         let cond_ty = self.infer_expr(env, cond)?;
+        let cond_ty = self.fully_resolve(&cond_ty);
         let (_, cond_inner) = cond_ty.open_exists();
         match cond_inner {
             Type::Bool => {}
@@ -585,14 +657,16 @@ impl Checker {
         let ann_ty = self.elaborate_type(env, ann)?;
 
         let then_ty = self.infer_expr(env, then_br)?;
+        let then_ty = self.fully_resolve(&then_ty);
         let (_, then_inner) = then_ty.open_exists();
-        self.check_subtype(&then_inner, &ann_ty)?;
+        self.check_subtype(&then_inner, &self.fully_resolve(&ann_ty))?;
 
         let else_ty = self.infer_expr(env, else_br)?;
+        let else_ty = self.fully_resolve(&else_ty);
         let (_, else_inner) = else_ty.open_exists();
-        self.check_subtype(&else_inner, &ann_ty)?;
+        self.check_subtype(&else_inner, &self.fully_resolve(&ann_ty))?;
 
-        Ok(ann_ty)
+        Ok(self.fully_resolve(&ann_ty))
     }
 
     fn infer_let(&mut self, env: &Env, binds: &[ast::Bind], body: &ast::Expr) -> Result<Type> {
@@ -609,10 +683,10 @@ impl Checker {
         }
 
         let body_ty = self.infer_expr(&inner_env, body)?;
+        let body_ty = self.fully_resolve(&body_ty);
         let (body_exists, body_inner) = body_ty.open_exists();
         all_exists.extend(body_exists);
 
-        // Only propagate existentials that are free in the body type
         let free = body_inner.free_abstracts();
         all_exists.retain(|id| free.contains(id));
 
@@ -621,16 +695,14 @@ impl Checker {
 
     fn infer_seal(&mut self, env: &Env, expr: &ast::Expr, typ: &ast::Typ) -> Result<Type> {
         let expr_ty = self.infer_expr(env, expr)?;
+        let expr_ty = self.fully_resolve(&expr_ty);
         let (_, expr_inner) = expr_ty.open_exists();
 
         let seal_ty = self.elaborate_type(env, typ)?;
         let (seal_exists, seal_inner) = seal_ty.clone().open_exists();
 
-        // Check that the expression's type matches the signature
         self.check_subtype(&expr_inner, &seal_inner)?;
 
-        // Return the sealed type with fresh abstract types
-        // The abstract types from the signature become truly abstract
         let mut fresh_map = HashMap::new();
         let mut new_exists = Vec::new();
         for id in &seal_exists {
@@ -645,13 +717,12 @@ impl Checker {
 
     fn infer_ascribe(&mut self, env: &Env, expr: &ast::Expr, typ: &ast::Typ) -> Result<Type> {
         let expr_ty = self.infer_expr(env, expr)?;
+        let expr_ty = self.fully_resolve(&expr_ty);
         let (_, expr_inner) = expr_ty.open_exists();
 
         let asc_ty = self.elaborate_type(env, typ)?;
         let (_, asc_inner) = asc_ty.open_exists();
 
-        // Transparent ascription: check subtype but keep the ascribed type
-        // with transparent type components refined from the expression
         self.check_subtype_transparent(&expr_inner, &asc_inner)?;
 
         Ok(asc_inner)
@@ -665,8 +736,10 @@ impl Checker {
         rhs: &ast::Expr,
     ) -> Result<Type> {
         let lhs_ty = self.infer_expr(env, lhs)?;
+        let lhs_ty = self.fully_resolve(&lhs_ty);
         let (_, lhs_inner) = lhs_ty.open_exists();
         let rhs_ty = self.infer_expr(env, rhs)?;
+        let rhs_ty = self.fully_resolve(&rhs_ty);
         let (_, rhs_inner) = rhs_ty.open_exists();
 
         match op {
@@ -690,6 +763,7 @@ impl Checker {
 
     fn infer_unop(&mut self, env: &Env, op: UnOp, expr: &ast::Expr) -> Result<Type> {
         let ty = self.infer_expr(env, expr)?;
+        let ty = self.fully_resolve(&ty);
         let (_, inner) = ty.open_exists();
         match op {
             UnOp::Neg => {
@@ -703,8 +777,22 @@ impl Checker {
         }
     }
 
-    fn expect_type(&self, got: &Type, expected: &Type, context: &str) -> Result<()> {
-        if self.types_equal(got, expected) {
+    fn expect_type(&mut self, got: &Type, expected: &Type, context: &str) -> Result<()> {
+        let got = self.fully_resolve(got);
+        let expected = self.fully_resolve(expected);
+        // Try unification for inference variables
+        match (&got, &expected) {
+            (Type::InferVar(id), _) => {
+                self.unify_infer(*id, &expected)?;
+                return Ok(());
+            }
+            (_, Type::InferVar(id)) => {
+                self.unify_infer(*id, &got)?;
+                return Ok(());
+            }
+            _ => {}
+        }
+        if self.types_equal(&got, &expected) {
             Ok(())
         } else {
             Err(err(format!("{context}: expected {expected}, got {got}")))
@@ -715,24 +803,22 @@ impl Checker {
     // Subtyping
     // =======================================================================
 
-    /// Check t1 <: t2, returning a substitution for abstract types in t2.
-    fn check_subtype(&self, t1: &Type, t2: &Type) -> Result<HashMap<TypeId, Type>> {
+    fn check_subtype(&mut self, t1: &Type, t2: &Type) -> Result<HashMap<TypeId, Type>> {
         let mut subst = HashMap::new();
         self.subtype(t1, t2, &mut subst)?;
         Ok(subst)
     }
 
-    /// Check t1 <: t2 for transparent ascription (allows width subtyping).
-    fn check_subtype_transparent(&self, t1: &Type, t2: &Type) -> Result<()> {
+    fn check_subtype_transparent(&mut self, t1: &Type, t2: &Type) -> Result<()> {
         let mut subst = HashMap::new();
         self.subtype(t1, t2, &mut subst)?;
         Ok(())
     }
 
-    fn subtype(&self, t1: &Type, t2: &Type, subst: &mut HashMap<TypeId, Type>) -> Result<()> {
-        // Apply current substitution to both sides
-        let t1 = t1.substitute(subst);
-        let t2 = t2.substitute(subst);
+    fn subtype(&mut self, t1: &Type, t2: &Type, subst: &mut HashMap<TypeId, Type>) -> Result<()> {
+        // Apply current substitution and resolve inference vars
+        let t1 = self.fully_resolve(&t1.substitute(subst));
+        let t2 = self.fully_resolve(&t2.substitute(subst));
 
         match (&t1, &t2) {
             // Base types
@@ -743,17 +829,23 @@ impl Checker {
             // Same abstract type
             (Type::Abstract(id1), Type::Abstract(id2)) if id1 == id2 => Ok(()),
 
+            // Inference variables: unify
+            (Type::InferVar(id), _) => {
+                self.unify_infer(*id, &t2)?;
+                Ok(())
+            }
+            (_, Type::InferVar(id)) => {
+                self.unify_infer(*id, &t1)?;
+                Ok(())
+            }
+
             // Abstract type on RHS: solve it (SFORGET rule)
             (_, Type::Abstract(id)) => {
-                // Map the abstract type to the concrete type
-                // Check that the concrete type is small (predicativity)
                 if !t1.is_small() {
-                    // Allow matching abstract against abstract
                     if matches!(&t1, Type::Abstract(_)) {
                         subst.insert(*id, t1.clone());
                         return Ok(());
                     }
-                    // Allow transparent wrapping a small type
                     if let Type::Transparent(inner) = &t1
                         && inner.is_small()
                     {
@@ -772,12 +864,10 @@ impl Checker {
             (Type::Transparent(inner1), Type::Transparent(inner2)) => {
                 self.subtype(inner1, inner2, subst)
             }
-            // Transparent <: non-transparent: unwrap
             (Type::Transparent(inner), _) => self.subtype(inner, &t2, subst),
 
             // Record subtyping (width + depth)
             (Type::Record(fields1), Type::Record(fields2)) => {
-                // Every field in t2 must exist in t1 with a subtype
                 for (name2, ty2) in fields2 {
                     let ty1 = fields1
                         .iter()
@@ -806,16 +896,30 @@ impl Checker {
                     ..
                 },
             ) => {
-                // Purity: pure <: impure (applicative <: generative)
                 if *pur1 == Purity::Impure && *pur2 == Purity::Pure {
                     return Err(err("impure function is not a subtype of pure function"));
                 }
-                // Contravariant in parameter
                 self.subtype(p2, p1, subst)?;
-                // Covariant in return
                 self.subtype(r1, r2, subst)?;
                 Ok(())
             }
+
+            // Implicit–Implicit: match structurally (rename RHS abstract to LHS)
+            (Type::Implicit(id1, body1), Type::Implicit(id2, body2)) => {
+                let renamed = body2.substitute(&HashMap::from([(*id2, Type::Abstract(*id1))]));
+                self.subtype(body1, &renamed, subst)
+            }
+
+            // SIMPLL: implicit function is subtype of its instantiation
+            (Type::Implicit(id, body), _) => {
+                let fresh = self.fresh_infer();
+                let inst_subst = HashMap::from([(*id, fresh)]);
+                let instantiated = body.substitute(&inst_subst);
+                self.subtype(&instantiated, &t2, subst)
+            }
+
+            // SIMPLR: checking against an implicit type (skolemize)
+            (_, Type::Implicit(_id, body)) => self.subtype(&t1, body, subst),
 
             // Existential on LHS: open it
             (Type::Exists(_, inner), _) => self.subtype(inner, &t2, subst),
@@ -826,13 +930,13 @@ impl Checker {
         }
     }
 
-    /// Check structural type equality (modulo substitution).
     fn types_equal(&self, t1: &Type, t2: &Type) -> bool {
         match (t1, t2) {
             (Type::Int, Type::Int) => true,
             (Type::Bool, Type::Bool) => true,
             (Type::Text, Type::Text) => true,
             (Type::Abstract(id1), Type::Abstract(id2)) => id1 == id2,
+            (Type::InferVar(id1), Type::InferVar(id2)) => id1 == id2,
             (Type::Transparent(a), Type::Transparent(b)) => self.types_equal(a, b),
             (Type::Transparent(a), b) | (b, Type::Transparent(a)) => self.types_equal(a, b),
             (Type::Record(f1), Type::Record(f2)) => {
@@ -857,6 +961,9 @@ impl Checker {
                 },
             ) => pur1 == pur2 && self.types_equal(p1, p2) && self.types_equal(r1, r2),
             (Type::Exists(_, a), b) | (b, Type::Exists(_, a)) => self.types_equal(a, b),
+            (Type::Implicit(id1, a), Type::Implicit(id2, b)) => {
+                id1 == id2 && self.types_equal(a, b)
+            }
             _ => false,
         }
     }

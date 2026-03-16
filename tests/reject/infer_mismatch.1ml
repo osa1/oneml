@@ -1,0 +1,6 @@
+-- Argument type doesn't match inferred parameter type
+let inc = fun x => x + 1
+let bad = inc true
+
+//expected stderr:
+//tests/reject/infer_mismatch.1ml: type error: type mismatch: bool is not a subtype of int

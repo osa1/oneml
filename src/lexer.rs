@@ -52,6 +52,7 @@ pub enum Token {
     OrOr,     // ||
     Bang,     // !
     Comma,    // ,
+    Tick,     // '
 
     Eof,
 }
@@ -102,6 +103,7 @@ impl fmt::Display for Token {
             Token::OrOr => write!(f, "||"),
             Token::Bang => write!(f, "!"),
             Token::Comma => write!(f, ","),
+            Token::Tick => write!(f, "'"),
             Token::Eof => write!(f, "<eof>"),
         }
     }
@@ -245,6 +247,7 @@ impl Lexer {
             '>' => Token::Gt,
             '!' => Token::Bang,
             ',' => Token::Comma,
+            '\'' => Token::Tick,
             _ => {
                 return Err(LexError {
                     msg: format!("unexpected character: '{ch}'"),
@@ -333,7 +336,7 @@ impl Lexer {
     fn lex_ident(&mut self) -> Token {
         let mut s = String::new();
         while let Some(ch) = self.peek() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
+            if ch.is_alphanumeric() || ch == '_' {
                 s.push(ch);
                 self.advance();
             } else {

@@ -4,6 +4,7 @@ use std::fmt;
 pub enum Purity {
     Pure,
     Impure,
+    Implicit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub enum Typ {
         field: String,
         refinement: Box<Typ>,
     },
+    /// Wildcard type `_` — to be inferred (must be small)
+    Wildcard,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +117,7 @@ impl fmt::Display for Purity {
         match self {
             Purity::Pure => write!(f, "=>"),
             Purity::Impure => write!(f, "->"),
+            Purity::Implicit => write!(f, "=>"),
         }
     }
 }
@@ -281,8 +285,9 @@ impl fmt::Display for Typ {
                 ret_ty,
                 purity,
             } => {
-                if param == "_" {
-                    // Check if param_ty needs parens (if it's a function type)
+                if *purity == Purity::Implicit {
+                    write!(f, "'({param} : {param_ty}) => {ret_ty}")
+                } else if param == "_" {
                     let needs_parens = matches!(param_ty.as_ref(), Typ::Fun { .. });
                     if needs_parens {
                         write!(f, "({param_ty}) {purity} {ret_ty}")
@@ -293,6 +298,7 @@ impl fmt::Display for Typ {
                     write!(f, "({param} : {param_ty}) {purity} {ret_ty}")
                 }
             }
+            Typ::Wildcard => write!(f, "_"),
             Typ::Singleton(e) => write!(f, "= {e}"),
             Typ::Where {
                 base,

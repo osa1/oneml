@@ -142,7 +142,7 @@ impl Parser {
         let name = self.expect_ident()?;
 
         // Collect parameters: (x : T) ...
-        let params = self.parse_params()?;
+        let params = self.parse_params(Typ::Wildcard)?;
 
         // Optional return type annotation
         let ret_ann = if self.eat(&Token::Colon) {
@@ -186,7 +186,7 @@ impl Parser {
     /// Parse `ident params? = type` after `type` keyword at top level
     fn parse_type_bind(&mut self) -> Result<Bind> {
         let name = self.expect_ident()?;
-        let params = self.parse_params()?;
+        let params = self.parse_params(Typ::TypeType)?;
         self.expect(&Token::Eq)?;
         let typ_body = self.parse_type()?;
 
@@ -209,8 +209,11 @@ impl Parser {
     }
 
     /// Parse zero or more parameters.
-    /// Accepts `(ident : type)` or bare `ident` (which defaults to type `type`).
-    fn parse_params(&mut self) -> Result<Vec<(String, Typ)>> {
+    /// Accepts `(ident : type)`, bare `ident`, or `'ident` (implicit type param).
+    /// `bare_default` controls what bare idents default to:
+    /// - `TypeType` in `type` bindings (bare param = type param)
+    /// - `Wildcard` elsewhere (bare param = inferred)
+    fn parse_params(&mut self, bare_default: Typ) -> Result<Vec<(String, Typ)>> {
         let mut params = Vec::new();
         loop {
             if *self.peek() == Token::LParen
@@ -225,9 +228,9 @@ impl Parser {
                 self.expect(&Token::RParen)?;
                 params.push((name, ty));
             } else if matches!(self.peek(), Token::Ident(_)) && self.bare_param_follows() {
-                // bare ident — defaults to type `type`
+                // bare ident — defaults to bare_default
                 let name = self.expect_ident()?;
-                params.push((name, Typ::TypeType));
+                params.push((name, bare_default.clone()));
             } else {
                 break;
             }
@@ -278,7 +281,7 @@ impl Parser {
         if self.eat(&Token::KwType) {
             // type ident params? = type
             let name = self.expect_ident()?;
-            let params = self.parse_params()?;
+            let params = self.parse_params(Typ::TypeType)?;
             self.expect(&Token::Eq)?;
             let typ = self.parse_type()?;
             let mut body = Expr::Type(Box::new(typ));
@@ -298,7 +301,7 @@ impl Parser {
         }
 
         let name = self.expect_ident()?;
-        let params = self.parse_params()?;
+        let params = self.parse_params(Typ::Wildcard)?;
 
         let ann = if self.eat(&Token::Colon) {
             Some(self.parse_type()?)
@@ -365,6 +368,11 @@ impl Parser {
     }
 
     fn parse_type_fun(&mut self) -> Result<Typ> {
+        // Implicit function type: 'ident => T  or  '(ident : type) => T
+        if *self.peek() == Token::Tick {
+            return self.parse_implicit_fun_type();
+        }
+
         // Try dependent function type: (ident : type) => type  or  (ident : type) -> type
         if *self.peek() == Token::LParen
             && matches!(self.peek_at(1), Token::Ident(_))
@@ -379,6 +387,31 @@ impl Parser {
 
         let lhs = self.parse_type_atom()?;
         self.parse_type_arrow_rhs(lhs, "_".into())
+    }
+
+    /// Parse `'ident => T` or `'(ident : type) => T` as implicit function type.
+    fn parse_implicit_fun_type(&mut self) -> Result<Typ> {
+        self.expect(&Token::Tick)?;
+        let (param, param_ty) = if self.eat(&Token::LParen) {
+            // '(ident : type) => T
+            let name = self.expect_ident()?;
+            self.expect(&Token::Colon)?;
+            let ty = self.parse_type()?;
+            self.expect(&Token::RParen)?;
+            (name, ty)
+        } else {
+            // 'ident => T — sugar for '(ident : type) => T
+            let name = self.expect_ident()?;
+            (name, Typ::TypeType)
+        };
+        self.expect(&Token::FatArrow)?;
+        let ret = self.parse_type()?;
+        Ok(Typ::Fun {
+            param,
+            param_ty: Box::new(param_ty),
+            ret_ty: Box::new(ret),
+            purity: Purity::Implicit,
+        })
     }
 
     fn try_parse_dep_fun_type(&mut self) -> Result<Typ> {
@@ -436,6 +469,10 @@ impl Parser {
                 self.advance();
                 Ok(Typ::TypeType)
             }
+            Token::Ident(ref s) if s == "_" => {
+                self.advance();
+                Ok(Typ::Wildcard)
+            }
             Token::Ident(_) => {
                 // Type path: ident.ident.ident...
                 let mut expr = Expr::Var(self.expect_ident()?);
@@ -490,8 +527,24 @@ impl Parser {
             }
         } else {
             let name = self.expect_ident()?;
+            // Collect implicit type params: f 'a 'b : T → f : '(a:type) => '(b:type) => T
+            let mut implicit_params = Vec::new();
+            while *self.peek() == Token::Tick && matches!(self.peek_at(1), Token::Ident(_)) {
+                self.advance(); // consume '
+                let pname = self.expect_ident()?;
+                implicit_params.push(pname);
+            }
             self.expect(&Token::Colon)?;
-            let t = self.parse_type()?;
+            let mut t = self.parse_type()?;
+            // Wrap in implicit function types (right to left)
+            for pname in implicit_params.into_iter().rev() {
+                t = Typ::Fun {
+                    param: pname,
+                    param_ty: Box::new(Typ::TypeType),
+                    ret_ty: Box::new(t),
+                    purity: Purity::Implicit,
+                };
+            }
             Ok(Decl::Val { name, typ: t })
         }
     }
@@ -511,7 +564,7 @@ impl Parser {
         self.expect(&Token::Fun)?;
 
         // Parse one or more parameters
-        let params = self.parse_params()?;
+        let params = self.parse_params(Typ::Wildcard)?;
         if params.is_empty() {
             return Err(self.error("expected at least one parameter after 'fun'"));
         }
@@ -562,8 +615,12 @@ impl Parser {
         let then_br = self.parse_expr()?;
         self.expect(&Token::Else)?;
         let else_br = self.parse_seal_expr()?;
-        self.expect(&Token::Colon)?;
-        let ann = self.parse_type()?;
+        // Type annotation is optional; defaults to wildcard (inferred)
+        let ann = if self.eat(&Token::Colon) {
+            self.parse_type()?
+        } else {
+            Typ::Wildcard
+        };
         Ok(Expr::If {
             cond: Box::new(cond),
             then_br: Box::new(then_br),
@@ -708,20 +765,23 @@ impl Parser {
     /// Check if the current token can start an atomic expression
     /// (used to determine when to stop parsing application arguments)
     fn can_start_atom_expr(&self) -> bool {
-        matches!(
-            self.peek(),
+        match self.peek() {
             Token::Ident(_)
-                | Token::IntLit(_)
-                | Token::StrLit(_)
-                | Token::True
-                | Token::False
-                | Token::LBrace
-                | Token::LParen
-                | Token::KwInt
-                | Token::KwBool
-                | Token::KwText
-                | Token::KwType
-        )
+            | Token::IntLit(_)
+            | Token::StrLit(_)
+            | Token::True
+            | Token::False
+            | Token::LBrace
+            | Token::LParen
+            | Token::KwInt
+            | Token::KwBool
+            | Token::KwText => true,
+            // `type` starts an atom expr unless it looks like a type binding (`type Ident =`)
+            Token::KwType => {
+                !(matches!(self.peek_at(1), Token::Ident(_)) && *self.peek_at(2) == Token::Eq)
+            }
+            _ => false,
+        }
     }
 
     /// Check if the current token can start a type_atom

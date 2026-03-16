@@ -1,0 +1,31 @@
+-- Polymorphic inference: generalisation and implicit function types
+
+-- Identity is polymorphic (unresolved inference var generalised)
+let id = fun x => x
+
+-- Instantiated at different types
+let a = id 3
+let b = id true
+let c = id "hello"
+
+-- Const: two type params generalised
+let const = fun x => fun y => x
+let five = const 5 true
+
+-- Partial application preserves polymorphism
+let always_five = const 5
+
+-- Compose: higher-order polymorphism
+let twice = fun (f : int -> int) => fun x => f (f x)
+let add2 = twice (fun x => x + 1)
+
+//expected stdout:
+//id : 'a => (x : a) => a
+//a : int
+//b : bool
+//c : text
+//const : 'a => 'b => (x : a) => (y : b) => a
+//five : int
+//always_five : 'a => (y : a) => int
+//twice : (f : int -> int) => (x : int) => int
+//add2 : (x : int) => int
