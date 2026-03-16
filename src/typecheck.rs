@@ -23,6 +23,15 @@ fn err(msg: impl Into<String>) -> TypeError {
     TypeError { msg: msg.into() }
 }
 
+/// Join two purities: impure if either is impure.
+fn join_purity(a: Purity, b: Purity) -> Purity {
+    if a == Purity::Impure || b == Purity::Impure {
+        Purity::Impure
+    } else {
+        Purity::Pure
+    }
+}
+
 // --- Environment ---
 
 #[derive(Clone)]
@@ -131,7 +140,7 @@ impl Checker {
         for item in &program.items {
             match item {
                 ast::TopItem::Bind(bind) => {
-                    let (display_name, display_ty, env_bindings) = self.check_bind(env, bind)?;
+                    let (display_name, display_ty, env_bindings, _) = self.check_bind(env, bind)?;
                     results.push((display_name, display_ty));
                     for (name, ty) in env_bindings {
                         env.bind(name, ty);
@@ -154,10 +163,10 @@ impl Checker {
         &mut self,
         env: &Env,
         bind: &ast::Bind,
-    ) -> Result<(String, Type, Vec<(String, Type)>)> {
+    ) -> Result<(String, Type, Vec<(String, Type)>, Purity)> {
         match bind {
             ast::Bind::Expr { name, ann, body } => {
-                let ty = self.infer_expr(env, body)?;
+                let (ty, pur) = self.infer_expr_purity(env, body)?;
                 let ty = if let Some(ann_ty) = ann {
                     let expected = self.elaborate_type(env, ann_ty)?;
                     let resolved_ty = self.fully_resolve(&ty);
@@ -173,16 +182,16 @@ impl Checker {
                 // Open existentials for the environment
                 let (exist_ids, inner_ty) = ty.clone().open_exists();
                 self.record_type_names(&exist_ids, &inner_ty);
-                Ok((name.clone(), ty, vec![(name.clone(), inner_ty)]))
+                Ok((name.clone(), ty, vec![(name.clone(), inner_ty)], pur))
             }
             ast::Bind::Include(expr) => {
-                let ty = self.infer_expr(env, expr)?;
+                let (ty, pur) = self.infer_expr_purity(env, expr)?;
                 let ty = self.fully_resolve(&ty);
                 let (_, inner_ty) = ty.clone().open_exists();
                 if let Type::Record(fields) = &inner_ty {
                     let bindings: Vec<_> =
                         fields.iter().map(|(n, t)| (n.clone(), t.clone())).collect();
-                    Ok(("_include_".into(), ty, bindings))
+                    Ok(("_include_".into(), ty, bindings, pur))
                 } else {
                     Err(err(format!(
                         "include requires a record type, got {inner_ty}"
@@ -465,25 +474,51 @@ impl Checker {
     // Expression type inference
     // =======================================================================
 
+    /// Infer the type of an expression, ignoring its purity.
     fn infer_expr(&mut self, env: &Env, expr: &ast::Expr) -> Result<Type> {
+        let (ty, _) = self.infer_expr_purity(env, expr)?;
+        Ok(ty)
+    }
+
+    /// Infer an expression that must be pure. Returns the type.
+    fn infer_expr_pure(&mut self, env: &Env, expr: &ast::Expr, context: &str) -> Result<Type> {
+        let (ty, purity) = self.infer_expr_purity(env, expr)?;
+        if purity == Purity::Impure {
+            return Err(err(format!("{context}: expression must be pure")));
+        }
+        Ok(ty)
+    }
+
+    /// Infer the type and purity of an expression.
+    fn infer_expr_purity(&mut self, env: &Env, expr: &ast::Expr) -> Result<(Type, Purity)> {
         match expr {
-            ast::Expr::Int(_) => Ok(Type::Int),
-            ast::Expr::Bool(_) => Ok(Type::Bool),
-            ast::Expr::Str(_) => Ok(Type::Text),
+            ast::Expr::Int(_) => Ok((Type::Int, Purity::Pure)),
+            ast::Expr::Bool(_) => Ok((Type::Bool, Purity::Pure)),
+            ast::Expr::Str(_) => Ok((Type::Text, Purity::Pure)),
 
             ast::Expr::Var(name) => env
                 .lookup(name)
                 .cloned()
+                .map(|ty| (ty, Purity::Pure))
                 .ok_or_else(|| err(format!("unbound variable: {name}"))),
 
-            ast::Expr::Record(binds) => self.infer_record(env, binds),
-            ast::Expr::Proj(expr, field) => self.infer_proj(env, expr, field),
+            ast::Expr::Record(binds) => {
+                let ty = self.infer_record(env, binds)?;
+                Ok((ty, Purity::Pure))
+            }
+            ast::Expr::Proj(expr, field) => {
+                let ty = self.infer_proj(env, expr, field)?;
+                Ok((ty, Purity::Pure))
+            }
             ast::Expr::Fun {
                 param,
                 param_ty,
                 body,
                 purity,
-            } => self.infer_fun(env, param, param_ty, body, *purity),
+            } => {
+                let ty = self.infer_fun(env, param, param_ty, body, *purity)?;
+                Ok((ty, Purity::Pure))
+            }
             ast::Expr::App(func, arg) => self.infer_app(env, func, arg),
 
             ast::Expr::If {
@@ -497,15 +532,27 @@ impl Checker {
 
             ast::Expr::Type(typ) => {
                 let elab = self.elaborate_type(env, typ)?;
-                Ok(Type::Transparent(Box::new(elab)))
+                Ok((Type::Transparent(Box::new(elab)), Purity::Pure))
             }
 
-            ast::Expr::Seal(expr, typ) => self.infer_seal(env, expr, typ),
+            ast::Expr::Seal(expr, typ) => {
+                let ty = self.infer_seal(env, expr, typ)?;
+                Ok((ty, Purity::Pure))
+            }
 
-            ast::Expr::Ascribe(expr, typ) => self.infer_ascribe(env, expr, typ),
+            ast::Expr::Ascribe(expr, typ) => {
+                let ty = self.infer_ascribe(env, expr, typ)?;
+                Ok((ty, Purity::Pure))
+            }
 
-            ast::Expr::BinOp(op, lhs, rhs) => self.infer_binop(env, *op, lhs, rhs),
-            ast::Expr::UnOp(op, expr) => self.infer_unop(env, *op, expr),
+            ast::Expr::BinOp(op, lhs, rhs) => {
+                let ty = self.infer_binop(env, *op, lhs, rhs)?;
+                Ok((ty, Purity::Pure))
+            }
+            ast::Expr::UnOp(op, expr) => {
+                let ty = self.infer_unop(env, *op, expr)?;
+                Ok((ty, Purity::Pure))
+            }
         }
     }
 
@@ -552,7 +599,7 @@ impl Checker {
     }
 
     fn infer_proj(&mut self, env: &Env, expr: &ast::Expr, field: &str) -> Result<Type> {
-        let ty = self.infer_expr(env, expr)?;
+        let ty = self.infer_expr_pure(env, expr, "projection base")?;
         let ty = self.fully_resolve(&ty);
         let (exist_ids, inner) = ty.open_exists();
         // Instantiate implicit functions before projection
@@ -580,9 +627,14 @@ impl Checker {
         let mut body_env = env.clone();
         body_env.bind(param.to_string(), param_inner.clone());
 
-        let body_ty = self.infer_expr(&body_env, body)?;
+        let (body_ty, body_pur) = self.infer_expr_purity(&body_env, body)?;
 
         if purity == Purity::Pure {
+            if body_pur == Purity::Impure {
+                return Err(err(
+                    "pure function (=>) body must be pure, but body is impure",
+                ));
+            }
             let (body_exists, body_inner) = body_ty.open_exists();
             let fun_ty = Type::Fun {
                 param: param.to_string(),
@@ -604,14 +656,19 @@ impl Checker {
         }
     }
 
-    fn infer_app(&mut self, env: &Env, func: &ast::Expr, arg: &ast::Expr) -> Result<Type> {
-        let func_ty = self.infer_expr(env, func)?;
+    fn infer_app(
+        &mut self,
+        env: &Env,
+        func: &ast::Expr,
+        arg: &ast::Expr,
+    ) -> Result<(Type, Purity)> {
+        let func_ty = self.infer_expr_pure(env, func, "function in application")?;
         let func_ty = self.fully_resolve(&func_ty);
         let (func_exists, func_inner) = func_ty.open_exists();
         // Instantiate implicit functions before application
         let func_inner = self.instantiate(func_inner);
 
-        let arg_ty = self.infer_expr(env, arg)?;
+        let arg_ty = self.infer_expr_pure(env, arg, "argument in application")?;
         let arg_ty = self.fully_resolve(&arg_ty);
         let (arg_exists, arg_inner) = arg_ty.open_exists();
 
@@ -620,7 +677,7 @@ impl Checker {
                 param: _,
                 param_ty,
                 ret_ty,
-                purity: _,
+                purity,
             } => {
                 let subst = self.check_subtype(&arg_inner, &param_ty)?;
 
@@ -630,7 +687,7 @@ impl Checker {
                 all_exists.extend(arg_exists);
                 all_exists.retain(|id| !subst.contains_key(id));
 
-                Ok(Type::wrap_exists(all_exists, ret))
+                Ok((Type::wrap_exists(all_exists, ret), purity))
             }
             _ => Err(err(format!(
                 "application to non-function type: {func_inner}"
@@ -645,8 +702,8 @@ impl Checker {
         then_br: &ast::Expr,
         else_br: &ast::Expr,
         ann: &ast::Typ,
-    ) -> Result<Type> {
-        let cond_ty = self.infer_expr(env, cond)?;
+    ) -> Result<(Type, Purity)> {
+        let cond_ty = self.infer_expr_pure(env, cond, "if condition")?;
         let cond_ty = self.fully_resolve(&cond_ty);
         let (_, cond_inner) = cond_ty.open_exists();
         match cond_inner {
@@ -656,25 +713,39 @@ impl Checker {
 
         let ann_ty = self.elaborate_type(env, ann)?;
 
-        let then_ty = self.infer_expr(env, then_br)?;
+        let (then_ty, then_pur) = self.infer_expr_purity(env, then_br)?;
         let then_ty = self.fully_resolve(&then_ty);
         let (_, then_inner) = then_ty.open_exists();
         self.check_subtype(&then_inner, &self.fully_resolve(&ann_ty))?;
 
-        let else_ty = self.infer_expr(env, else_br)?;
+        let (else_ty, else_pur) = self.infer_expr_purity(env, else_br)?;
         let else_ty = self.fully_resolve(&else_ty);
         let (_, else_inner) = else_ty.open_exists();
         self.check_subtype(&else_inner, &self.fully_resolve(&ann_ty))?;
 
-        Ok(self.fully_resolve(&ann_ty))
+        let mut purity = join_purity(then_pur, else_pur);
+        // η(Ξ): if the annotation type is large, the if is impure
+        // (different branches could produce different abstract types)
+        let resolved_ann = self.fully_resolve(&ann_ty);
+        if !resolved_ann.is_small() {
+            purity = Purity::Impure;
+        }
+        Ok((resolved_ann, purity))
     }
 
-    fn infer_let(&mut self, env: &Env, binds: &[ast::Bind], body: &ast::Expr) -> Result<Type> {
+    fn infer_let(
+        &mut self,
+        env: &Env,
+        binds: &[ast::Bind],
+        body: &ast::Expr,
+    ) -> Result<(Type, Purity)> {
         let mut inner_env = env.clone();
         let mut all_exists = Vec::new();
+        let mut purity = Purity::Pure;
 
         for bind in binds {
-            let (_, _, env_bindings) = self.check_bind(&inner_env, bind)?;
+            let (_, _, env_bindings, bind_pur) = self.check_bind(&inner_env, bind)?;
+            purity = join_purity(purity, bind_pur);
             for (name, ty) in env_bindings {
                 let (ids, inner) = ty.open_exists();
                 all_exists.extend(ids);
@@ -682,7 +753,8 @@ impl Checker {
             }
         }
 
-        let body_ty = self.infer_expr(&inner_env, body)?;
+        let (body_ty, body_pur) = self.infer_expr_purity(&inner_env, body)?;
+        purity = join_purity(purity, body_pur);
         let body_ty = self.fully_resolve(&body_ty);
         let (body_exists, body_inner) = body_ty.open_exists();
         all_exists.extend(body_exists);
@@ -690,7 +762,7 @@ impl Checker {
         let free = body_inner.free_abstracts();
         all_exists.retain(|id| free.contains(id));
 
-        Ok(Type::wrap_exists(all_exists, body_inner))
+        Ok((Type::wrap_exists(all_exists, body_inner), purity))
     }
 
     fn infer_seal(&mut self, env: &Env, expr: &ast::Expr, typ: &ast::Typ) -> Result<Type> {
@@ -735,10 +807,10 @@ impl Checker {
         lhs: &ast::Expr,
         rhs: &ast::Expr,
     ) -> Result<Type> {
-        let lhs_ty = self.infer_expr(env, lhs)?;
+        let lhs_ty = self.infer_expr_pure(env, lhs, "binary operator operand")?;
         let lhs_ty = self.fully_resolve(&lhs_ty);
         let (_, lhs_inner) = lhs_ty.open_exists();
-        let rhs_ty = self.infer_expr(env, rhs)?;
+        let rhs_ty = self.infer_expr_pure(env, rhs, "binary operator operand")?;
         let rhs_ty = self.fully_resolve(&rhs_ty);
         let (_, rhs_inner) = rhs_ty.open_exists();
 
@@ -762,7 +834,7 @@ impl Checker {
     }
 
     fn infer_unop(&mut self, env: &Env, op: UnOp, expr: &ast::Expr) -> Result<Type> {
-        let ty = self.infer_expr(env, expr)?;
+        let ty = self.infer_expr_pure(env, expr, "unary operator operand")?;
         let ty = self.fully_resolve(&ty);
         let (_, inner) = ty.open_exists();
         match op {

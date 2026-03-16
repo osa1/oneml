@@ -11,7 +11,7 @@ let mkpair = fun (x : int) => fun (y : int) => {fst = x; snd = y};
 let p = mkpair 1 2;
 
 -- Higher-order function
-let apply = fun (f : int -> int) => fun (x : int) => f x;
+let apply = fun (f : int -> int) => fun (x : int) -> f x;
 let four = apply inc 3;
 
 -- Pure vs impure arrows in types
@@ -25,7 +25,7 @@ let impure_f = fun (x : int) -> x;
 //five : int
 //mkpair : (x : int) => (y : int) => {fst : int; snd : int}
 //p : {fst : int; snd : int}
-//apply : (f : int -> int) => (x : int) => int
+//apply : (f : int -> int) => (x : int) -> int
 //four : int
 //pure_id : (x : int) => int
 //impure_f : (x : int) -> int

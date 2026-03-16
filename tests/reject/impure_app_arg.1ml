@@ -1,0 +1,6 @@
+-- Function argument must be a pure expression; impure call in arg position is rejected
+let imp_inc : int -> int = fun (x : int) -> x + 1
+let bad = fun (x : int) -> imp_inc (imp_inc x)
+
+//expected stderr:
+//tests/reject/impure_app_arg.1ml: type error: argument in application: expression must be pure

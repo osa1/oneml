@@ -1,0 +1,8 @@
+-- if with a large (existential) annotation type makes the expression impure
+-- Using it in a pure function body should fail
+let bad = fun (b : bool) =>
+  if b then { type t = int; val = 42 } else { type t = int; val = 0 }
+    : { type t; val : t }
+
+//expected stderr:
+//tests/reject/if_large_annotation.1ml: type error: pure function (=>) body must be pure, but body is impure

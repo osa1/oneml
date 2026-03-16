@@ -1,0 +1,6 @@
+-- if condition must be pure; calling an impure function is impure
+let impure_bool : int -> bool = fun (x : int) -> x > 0
+let bad = if impure_bool 1 then 1 else 2
+
+//expected stderr:
+//tests/reject/impure_if_cond.1ml: type error: if condition: expression must be pure

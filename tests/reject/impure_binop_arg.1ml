@@ -1,0 +1,6 @@
+-- Binary operator operands must be pure; impure call in operand is rejected
+let imp_inc : int -> int = fun (x : int) -> x + 1
+let bad = fun (x : int) -> imp_inc x > 0
+
+//expected stderr:
+//tests/reject/impure_binop_arg.1ml: type error: binary operator operand: expression must be pure

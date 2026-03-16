@@ -5,11 +5,11 @@ let pure_inc = fun (x : int) => x + 1
 let impure_inc : int -> int = pure_inc
 
 -- Higher-order: passing a pure function to an impure-expecting parameter
-let apply = fun (f : int -> int) => fun (x : int) => f x
+let apply = fun (f : int -> int) => fun (x : int) -> f x
 let result = apply pure_inc 5
 
 //expected stdout:
 //pure_inc : (x : int) => int
 //impure_inc : int -> int
-//apply : (f : int -> int) => (x : int) => int
+//apply : (f : int -> int) => (x : int) -> int
 //result : int

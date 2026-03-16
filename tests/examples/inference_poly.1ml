@@ -16,7 +16,7 @@ let five = const 5 true
 let always_five = const 5
 
 -- Compose: higher-order polymorphism
-let twice = fun (f : int -> int) => fun x => f (f x)
+let twice = fun (f : int -> int) => fun (x : int) -> let y = f x in f y
 let add2 = twice (fun x => x + 1)
 
 //expected stdout:
@@ -27,5 +27,5 @@ let add2 = twice (fun x => x + 1)
 //const : 'a => 'b => (x : a) => (y : b) => a
 //five : int
 //always_five : 'a => (y : a) => int
-//twice : (f : int -> int) => (x : int) => int
-//add2 : (x : int) => int
+//twice : (f : int -> int) => (x : int) -> int
+//add2 : (x : int) -> int

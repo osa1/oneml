@@ -1,0 +1,37 @@
+-- Expression-level purity tracking
+
+-- Pure function with pure body: OK
+let inc = fun (x : int) => x + 1
+
+-- Impure function with pure body: OK (pure <: impure)
+let imp_inc : int -> int = fun (x : int) -> x + 1
+
+-- Impure function calling impure function in body: OK (with ANF)
+let imp_double = fun (x : int) -> let y = imp_inc x in imp_inc y
+
+-- if with pure condition: OK
+let abs = fun (x : int) => if x > 0 then x else 0 - x
+
+-- Impure function with impure if body: OK (with ANF)
+let imp_abs = fun (x : int) -> let y = imp_inc x in if y > 0 then x else 0 - x
+
+-- Pure function application in argument position: OK
+let double_pure = fun (x : int) => inc (inc x)
+
+-- Variables are always pure, even if they hold impure function results
+let apply_impure = fun (x : int) -> let b = imp_inc x in if b > 0 then 1 else 0
+
+-- if with large annotation is OK inside impure function
+let choose_module = fun (b : bool) ->
+  if b then { type t = int; val = 42 } else { type t = int; val = 0 }
+    : { type t; val : t }
+
+//expected stdout:
+//inc : (x : int) => int
+//imp_inc : int -> int
+//imp_double : (x : int) -> int
+//abs : (x : int) => int
+//imp_abs : (x : int) -> int
+//double_pure : (x : int) => int
+//apply_impure : (x : int) -> int
+//choose_module : (b : bool) -> {type t; val : t}

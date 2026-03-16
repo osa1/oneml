@@ -1,0 +1,6 @@
+-- Pure function (=>) body must be pure; calling an impure function makes it impure
+let impure_f : int -> int = fun (x : int) -> x
+let bad = fun (x : int) => impure_f x
+
+//expected stderr:
+//tests/reject/impure_pure_body.1ml: type error: pure function (=>) body must be pure, but body is impure
