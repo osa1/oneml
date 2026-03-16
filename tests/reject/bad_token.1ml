@@ -1,0 +1,2 @@
+-- Lex error: invalid character
+let x = 42 @ 3;

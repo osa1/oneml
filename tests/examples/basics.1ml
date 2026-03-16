@@ -1,0 +1,16 @@
+-- Basic values
+let x = 42;
+let b = true;
+let s = "hello";
+
+-- Arithmetic
+let y = x + 1;
+let z = x * 2 + y;
+
+-- Records
+let p = {x = 1; y = true};
+let v = p.x;
+
+-- Nested records
+let r = {a = {x = 1}; b = {y = true}};
+let w = r.a.x;

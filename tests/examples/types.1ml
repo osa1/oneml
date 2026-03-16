@@ -1,0 +1,17 @@
+-- Type as a first-class value
+let t = type int;
+
+-- Polymorphic identity (explicitly typed)
+let id = fun (a : type) => fun (x : a) => x;
+let five = id int 5;
+let yes = id bool true;
+
+-- Type constructor: takes two types, returns a type
+type pair a b = {fst : a; snd : b};
+
+-- Transparent type alias
+type size = int;
+type point = {x : int; y : int};
+
+-- Using a type alias
+let origin : point = {x = 0; y = 0};

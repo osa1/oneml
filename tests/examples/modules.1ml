@@ -1,0 +1,23 @@
+-- A module signature (record type with abstract types)
+type SHOW = {
+  type t;
+  show : t -> text
+};
+
+-- A concrete module (record value sealed with a signature)
+let IntShow :> SHOW = {
+  type t = int;
+  show = fun (x : int) => "an int"
+};
+
+-- Functor: takes a module, returns a module
+let ShowPair = fun (A : SHOW) => fun (B : SHOW) :> {
+  type t;
+  show : t -> text
+} => {
+  type t = {fst : A.t; snd : B.t};
+  show = fun (p : t) => "pair"
+};
+
+-- Using the abstract type
+let z = IntShow.show;

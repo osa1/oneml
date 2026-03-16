@@ -1,0 +1,19 @@
+-- Simple function
+let inc = fun (n : int) => n + 1;
+let three = inc 2;
+
+-- Multiple arguments (curried)
+let add = fun (x : int) => fun (y : int) => x + y;
+let five = add 2 3;
+
+-- Function returning a record
+let mkpair = fun (x : int) => fun (y : int) => {fst = x; snd = y};
+let p = mkpair 1 2;
+
+-- Higher-order function
+let apply = fun (f : int -> int) => fun (x : int) => f x;
+let four = apply inc 3;
+
+-- Pure vs impure arrows in types
+let pure_id = fun (x : int) => x;
+let impure_f = fun (x : int) -> x;

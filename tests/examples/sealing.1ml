@@ -1,0 +1,16 @@
+-- Sealing makes types abstract
+let M :> {type t; v : t; get : t -> int} = {
+  type t = int;
+  v = 42;
+  get = fun (x : int) => x
+};
+
+-- Can use abstract operations
+let result = M.get M.v;
+
+-- Transparent ascription (narrows interface)
+let N : {type t; v : t} = {
+  type t = int;
+  v = 42;
+  extra = true
+};

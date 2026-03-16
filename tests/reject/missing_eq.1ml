@@ -1,0 +1,2 @@
+-- Parse error: missing = in let binding
+let x 42;

@@ -1,0 +1,11 @@
+-- Width subtyping: dropping fields is fine
+let f = fun (r : {x : int}) => r.x;
+let ok = f {x = 1; y = true};
+
+-- If-then-else requires type annotation in 1ML_ex
+let max = fun (x : int) => fun (y : int) =>
+  if x > y then x else y : int;
+
+-- Conditional with record type
+let pick = fun (b : bool) => fun (x : {a : int}) => fun (y : {a : int}) =>
+  if b then x else y : {a : int};
