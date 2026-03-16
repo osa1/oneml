@@ -1,0 +1,6 @@
+-- Impure function is NOT a subtype of pure
+let impure_f : int -> int = fun (x : int) -> x + 1
+let bad : int => int = impure_f
+
+//expected stderr:
+//tests/reject/purity_mismatch.1ml: type error: impure function is not a subtype of pure function

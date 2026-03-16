@@ -1,9 +1,28 @@
 use std::fmt;
 
+/// Function purity determines effect tracking and how abstract types propagate.
+///
+/// In 1ML, purity controls whether existential (abstract) types in a function's return type float
+/// out of the function type or stay inside it.
+///
+/// Subtyping: `Pure <: Impure` (a pure function is usable where an impure one is expected), but not
+/// the reverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purity {
+    /// `=>` — Pure (applicative) functions. No side effects, safe at the type level. Existentials
+    /// float out: `∃α. (x : T) => U`. This is what makes functors work — applying a pure function
+    /// lets you access the abstract types it produces.
     Pure,
+
+    /// `->` — Impure functions. May have side effects. Existentials stay inside: `(x : T) -> ∃α.
+    /// U`. Abstract types in the result can't be extracted because each call could produce
+    /// different types.
     Impure,
+
+    /// `'a =>` — Implicit (polymorphic) functions. 1ML's encoding of `∀α. T`. Not written directly
+    /// by the programmer at definition sites; created by generalisation (unresolved inference vars
+    /// become implicit params) and eliminated by instantiation (automatic application of fresh
+    /// inference vars at use sites).
     Implicit,
 }
 
@@ -31,25 +50,49 @@ pub enum UnOp {
 
 #[derive(Debug, Clone)]
 pub enum Typ {
+    /// `int`
     Int,
+
+    /// `bool`
     Bool,
+
+    /// `text`, the string type
     Text,
+
+    /// `type` — the type of types (kind)
     TypeType,
+
+    /// `ident` or `ident.ident.ident` — a type referenced by path expression
     Path(Box<Expr>),
+
+    /// `{ decl; decl; ... }` — record/module type (signature)
     Record(Vec<Decl>),
+
+    /// Function types in several concrete forms:
+    /// - `T => U` — pure, anonymous param (param="_")
+    /// - `T -> U` — impure, anonymous param (param="_")
+    /// - `(x : T) => U` — pure, named param
+    /// - `(x : T) -> U` — impure, named param
+    /// - `'a => T` — implicit, sugar for `'(a : type) => T` (purity=Implicit)
+    /// - `'(a : T) => U` — implicit, explicit param type (purity=Implicit)
     Fun {
         param: String,
         param_ty: Box<Typ>,
         ret_ty: Box<Typ>,
         purity: Purity,
     },
+
+    /// `= expr` — singleton type (type equal to a specific expression)
     Singleton(Box<Expr>),
+
+    /// `T where (type .field = U)` — type refinement, exposing an abstract type member
     Where {
         base: Box<Typ>,
         field: String,
         refinement: Box<Typ>,
     },
-    /// Wildcard type `_` — to be inferred (must be small)
+
+    /// `_` — wildcard, to be inferred (must be small)
     Wildcard,
 }
 
@@ -63,29 +106,58 @@ pub enum Decl {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Var(String),
+
     Int(i64),
+
     Bool(bool),
+
     Str(String),
+
     Record(Vec<Bind>),
+
+    /// `<expr>.field`
     Proj(Box<Expr>, String),
+
     Fun {
         param: String,
         param_ty: Typ,
         body: Box<Expr>,
         purity: Purity,
     },
+
     App(Box<Expr>, Box<Expr>),
+
     If {
         cond: Box<Expr>,
         then_br: Box<Expr>,
         else_br: Box<Expr>,
         ann: Typ,
     },
+
     Let(Vec<Bind>, Box<Expr>),
+
     Type(Box<Typ>),
+
+    /// `(<expr> :> <type>)`
+    ///
+    /// Checks that `<expr>` matches signature `<type>`, then hides any type information not exposed
+    /// by `<type>`. (e.g. hidden types become existentials)
+    ///
+    /// In other words: checks that type of `<expr>` is a subtype of `<type>`, and then gives this
+    /// expression the type `<type>`.
     Seal(Box<Expr>, Box<Typ>),
+
+    /// `(<expr> : <type>)`
+    ///
+    /// Checks that `<expr>` matches signature `<type>`, but does not hide extra information. E.g.
+    /// types that are not in `<type>` can be referred to from outside.
+    ///
+    /// In other words: checks that type of `<expr>` is a subtype of `<type>`, and then gives this
+    /// expression the type of `<expr>`.
     Ascribe(Box<Expr>, Box<Typ>),
+
     BinOp(BinOp, Box<Expr>, Box<Expr>),
+
     UnOp(UnOp, Box<Expr>),
 }
 
