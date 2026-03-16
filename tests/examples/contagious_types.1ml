@@ -1,0 +1,48 @@
+-- https://osa1.net/posts/2026-03-10-containing-contagious-types.html
+-- Extension types stay abstract; no duplication needed.
+
+-- Extension point signature
+type EXT = { type var_ext; type app_ext }
+
+-- AST signature: structure is known, extensions are abstract
+type AST = {
+  type var_ext;
+  type app_ext;
+  type var = { name : text; ext : var_ext };
+  type app = { fn_name : text; arg : text; ext : app_ext }
+}
+
+-- Functor: `include` eliminates the duplication.
+-- No return signature needed — inferred. No `with type` chain.
+let MakeAst = fun (Ext : EXT) => {
+  include Ext;
+  type var = { name : text; ext : var_ext };
+  type app = { fn_name : text; arg : text; ext : app_ext }
+}
+
+-- Instantiation 1: formatting (no extensions)
+let FmtAst = MakeAst { type var_ext = {}; type app_ext = {} }
+
+-- Instantiation 2: type checking (with type info)
+let TcAst = MakeAst {
+  type var_ext = { ty : int };
+  type app_ext = { result_ty : int }
+}
+
+-- Polymorphic function: works with ANY AST instantiation.
+-- Just a function, not a functor-wrapped module.
+let var_name = fun (A : AST) => fun (v : A.var) => v.name
+
+-- Same function works with both instantiations
+let fmt_name = var_name FmtAst { name = "x"; ext = {} }
+let tc_name = var_name TcAst { name = "y"; ext = { ty = 42 } }
+
+//expected stdout:
+//EXT : (= {type var_ext; type app_ext})
+//AST : (= {type var_ext; type app_ext; type var = {name : text; ext : var_ext}; type app = {fn_name : text; arg : text; ext : app_ext}})
+//MakeAst : (Ext : {type var_ext; type app_ext}) => {type var_ext; type app_ext; type var = {name : text; ext : var_ext}; type app = {fn_name : text; arg : text; ext : app_ext}}
+//FmtAst : {type var_ext = {}; type app_ext = {}; type var = {name : text; ext : {}}; type app = {fn_name : text; arg : text; ext : {}}}
+//TcAst : {type var_ext = {ty : int}; type app_ext = {result_ty : int}; type var = {name : text; ext : {ty : int}}; type app = {fn_name : text; arg : text; ext : {result_ty : int}}}
+//var_name : (A : {type var_ext; type app_ext; type var = {name : text; ext : var_ext}; type app = {fn_name : text; arg : text; ext : app_ext}}) => (v : {name : text; ext : var_ext}) => text
+//fmt_name : text
+//tc_name : text
